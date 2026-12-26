@@ -1,6 +1,6 @@
 #include <IRremote.hpp>
 
-const int IR_PIN = A1;           // 紅外線接收器腳位（對應 diagram.json 的 uno:A1）
+const int IR_PIN = A4;           // 紅外線接收器腳位（實體接線）
 const int LED_PIN = LED_BUILTIN; // 內建 L 燈 (Pin 13)
 
 uint8_t lastCommand = 0;         // 用來記住「最後一次按下的按鍵代碼」
@@ -34,7 +34,7 @@ void loop() {
       Serial.println(lastCommand, HEX);
     }
 
-    delay(50);                 // 短暫亮燈提示（避免拖慢連續接收速度）
+    delay(200);                 // 短暫亮燈提示（避免拖慢連續接收速度）
     digitalWrite(LED_PIN, LOW);
 
     IrReceiver.resume();       // 準備接收下一個訊號
