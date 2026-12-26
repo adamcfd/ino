@@ -1,0 +1,23 @@
+{
+  "name": "nrf24l01",
+  "author": "",
+  "pins": [
+    "GND",
+    "VCC",
+    "CE",
+    "CSN",
+    "SCK",
+    "MOSI",
+    "MISO",
+    "IRQ",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    "",
+    ""
+  ],
+  "controls": []
+}

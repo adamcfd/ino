@@ -1,22 +1,37 @@
-#include <IRremote.hpp>
+#include <Arduino.h>
+#include <Servo.h>
 
-const int IR_PIN = A4;
+// 8 顆按鈕的 G 全部接 GND
+// K0→D2、K1→D3、K2→D4、K3→D5；K4/K5 不使用
+// K6→D6、K7→D7；D8 給 9g 舵機 Signal
+const uint8_t BUTTON_PINS[8] = {2, 3, 4, 5, 0xFF, 0xFF, 6, 7};
+const uint8_t SERVO_PIN = 8;
+const int SERVO_MIN_ANGLE = 0;
+const int SERVO_MAX_ANGLE = 180;
+const int SERVO_START_ANGLE = 90;
+const unsigned long SERVO_STEP_MS = 50;
+const int SERVO_STEP_DEGREE = 4;
+
+// K0 前進、K1 後退、K2 右轉、K3 左轉；K6 左轉、K7 右轉控制舵機
+const uint8_t KEY_FORWARD = 1U << 0;
+const uint8_t KEY_BACKWARD = 1U << 1;
+const uint8_t KEY_CAR_RIGHT = 1U << 2;
+const uint8_t KEY_CAR_LEFT = 1U << 3;
+const uint8_t KEY_SERVO_LEFT = 1U << 6;  // K6
+const uint8_t KEY_SERVO_RIGHT = 1U << 7; // K7
+const uint8_t DIRECTION_MASK = KEY_FORWARD | KEY_BACKWARD |
+                               KEY_CAR_LEFT | KEY_CAR_RIGHT;
+const uint8_t SERVO_MASK = KEY_SERVO_LEFT | KEY_SERVO_RIGHT;
+
+Servo steeringServo;
+int servoAngle = SERVO_START_ANGLE;
+unsigned long lastServoMoveMillis = 0;
 
 // 左馬達接反：邏輯左前使用 11，左後使用 10；右馬達 12＝右前、13＝右後
 const int LEFT_FORWARD_PIN = 11;
 const int LEFT_BACKWARD_PIN = 10;
 const int RIGHT_FORWARD_PIN = 12;
 const int RIGHT_BACKWARD_PIN = 13; // 也是 Uno 內建 L燈
-
-// NEC 17 鍵方向鍵（IRremote 4.x command）
-// Up=前進、Down=後退、Left=左轉、Right=右轉、OK=停止
-const uint16_t CMD_FORWARD = 0x46;  // Up，完整 code 0xFF629D
-const uint16_t CMD_BACKWARD = 0x15; // Down，完整 code 0xFFA857
-const uint16_t CMD_LEFT = 0x44;     // Left，完整 code 0xFF22DD
-const uint16_t CMD_RIGHT = 0x43;    // Right，完整 code 0xFFC23D
-const uint16_t CMD_STOP = 0x40;     // OK，完整 code 0xFF02FD
-
-const unsigned long COMMAND_TIMEOUT_MS = 500;
 
 enum CarAction {
   ACTION_STOP,
@@ -28,7 +43,6 @@ enum CarAction {
 };
 
 CarAction currentAction = ACTION_STOP;
-unsigned long lastCommandMillis = 0;
 
 void writeMotors(bool leftForward, bool leftBackward,
                  bool rightForward, bool rightBackward) {
@@ -41,6 +55,7 @@ void writeMotors(bool leftForward, bool leftBackward,
 void applyAction(CarAction action) {
   switch (action) {
     case ACTION_FORWARD:
+      // 保留先前實測的前後方向修正
       writeMotors(false, true, false, true);
       break;
     case ACTION_BACKWARD:
@@ -59,101 +74,94 @@ void applyAction(CarAction action) {
   }
 }
 
-CarAction actionFromCommand(uint16_t command) {
-  if (command == CMD_FORWARD) {
-    return ACTION_FORWARD;
+uint8_t readButtons() {
+  uint8_t mask = 0;
+  for (uint8_t i = 0; i < 8; i++) {
+    if (BUTTON_PINS[i] != 0xFF && digitalRead(BUTTON_PINS[i]) == LOW) {
+      mask |= (uint8_t)(1U << i);
+    }
   }
-  if (command == CMD_BACKWARD) {
-    return ACTION_BACKWARD;
-  }
-  if (command == CMD_LEFT) {
-    return ACTION_LEFT;
-  }
-  if (command == CMD_RIGHT) {
-    return ACTION_RIGHT;
-  }
-  if (command == CMD_STOP) {
-    return ACTION_STOP;
-  }
-  return ACTION_UNKNOWN;
+  return mask;
 }
 
-void printAction(CarAction action) {
-  switch (action) {
-    case ACTION_FORWARD:
-      Serial.println("Forward");
-      break;
-    case ACTION_BACKWARD:
-      Serial.println("Backward");
-      break;
-    case ACTION_LEFT:
-      Serial.println("Left");
-      break;
-    case ACTION_RIGHT:
-      Serial.println("Right");
-      break;
-    case ACTION_STOP:
-      Serial.println("Stop");
-      break;
+CarAction actionFromMask(uint8_t mask) {
+  switch (mask & DIRECTION_MASK) {
+    case 0:
+      return ACTION_STOP;
+    case KEY_FORWARD: // K0
+      return ACTION_FORWARD;
+    case KEY_BACKWARD: // K1
+      return ACTION_BACKWARD;
+    case KEY_CAR_RIGHT: // K2
+      return ACTION_RIGHT;
+    case KEY_CAR_LEFT: // K3
+      return ACTION_LEFT;
     default:
-      Serial.println("Unknown command -> Stop");
-      break;
+      // 多個方向鍵同時按下視為停止
+      return ACTION_UNKNOWN;
   }
+}
+
+void updateServo(uint8_t mask) {
+  uint8_t servoButtons = mask & SERVO_MASK;
+
+  // 兩鍵同時按下或全部放開時，保持目前角度
+  if (servoButtons != KEY_SERVO_LEFT &&
+      servoButtons != KEY_SERVO_RIGHT) {
+    return;
+  }
+
+  unsigned long now = millis();
+  if ((unsigned long)(now - lastServoMoveMillis) < SERVO_STEP_MS) {
+    return;
+  }
+  lastServoMoveMillis = now;
+
+  if (servoButtons == KEY_SERVO_LEFT) {
+    servoAngle -= SERVO_STEP_DEGREE;
+    if (servoAngle < SERVO_MIN_ANGLE) {
+      servoAngle = SERVO_MIN_ANGLE;
+    }
+  } else {
+    servoAngle += SERVO_STEP_DEGREE;
+    if (servoAngle > SERVO_MAX_ANGLE) {
+      servoAngle = SERVO_MAX_ANGLE;
+    }
+  }
+
+  steeringServo.write(servoAngle);
 }
 
 void setup() {
-  Serial.begin(9600);
+  // 按鈕使用內部上拉電阻，按下為 LOW
+  for (uint8_t i = 0; i < 8; i++) {
+    if (BUTTON_PINS[i] != 0xFF) {
+      pinMode(BUTTON_PINS[i], INPUT_PULLUP);
+    }
+  }
+
+  steeringServo.attach(SERVO_PIN);
+  steeringServo.write(servoAngle);
+  lastServoMoveMillis = millis();
 
   pinMode(LEFT_FORWARD_PIN, OUTPUT);
   pinMode(LEFT_BACKWARD_PIN, OUTPUT);
   pinMode(RIGHT_FORWARD_PIN, OUTPUT);
   pinMode(RIGHT_BACKWARD_PIN, OUTPUT);
   applyAction(ACTION_STOP);
-
-  IrReceiver.begin(IR_PIN, DISABLE_LED_FEEDBACK);
-  Serial.println("NEC 17-key motor control ready");
 }
 
 void loop() {
-  if (IrReceiver.decode()) {
-    bool isRepeat = IrReceiver.decodedIRData.flags & IRDATA_FLAGS_IS_REPEAT;
-    decode_type_t protocol = IrReceiver.decodedIRData.protocol;
-
-    // 只處理 NEC／NEC2，其他協定視為未知並停車
-    if (protocol != NEC && protocol != NEC2) {
-      if (!isRepeat) {
-        currentAction = ACTION_STOP;
-        applyAction(currentAction);
-        Serial.println("Non-NEC -> Stop");
-      }
-      IrReceiver.resume();
-      return;
-    }
-
-    CarAction action = actionFromCommand(IrReceiver.decodedIRData.command);
-    if (action == ACTION_UNKNOWN) {
-      if (!isRepeat) {
-        currentAction = ACTION_STOP;
-        applyAction(currentAction);
-        printAction(ACTION_UNKNOWN);
-      }
-    } else {
-      currentAction = action;
-      lastCommandMillis = millis();
-      applyAction(currentAction);
-      if (!isRepeat) {
-        printAction(currentAction);
-      }
-    }
-
-    IrReceiver.resume();
+  uint8_t buttons = readButtons();
+  CarAction action = actionFromMask(buttons);
+  if (action == ACTION_UNKNOWN) {
+    action = ACTION_STOP;
   }
 
-  // 按鍵放開後沒有重複訊號時自動停車
-  if (currentAction != ACTION_STOP &&
-      (unsigned long)(millis() - lastCommandMillis) > COMMAND_TIMEOUT_MS) {
-    currentAction = ACTION_STOP;
+  if (action != currentAction) {
+    currentAction = action;
     applyAction(currentAction);
-    Serial.println("Timeout -> Stop");
   }
+
+  updateServo(buttons);
 }
